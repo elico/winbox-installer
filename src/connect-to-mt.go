@@ -11,7 +11,7 @@
 //
 // Build:
 //
-//	GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -s -w" -o connect-to-mt-64.exe
+//	GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -s -w" -o connect-to-mt-64-go.exe
 package main
 
 import (
@@ -26,8 +26,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	"golang.org/x/sys/windows"
+	"syscall"
+	"unsafe"
 )
 
 const defaultPort = "8291"
@@ -36,6 +36,7 @@ var (
 	schemeRe   = regexp.MustCompile(`^(?i)(winbox|mt):(//)?`)
 	hostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*\.?$`)
 	numericRe  = regexp.MustCompile(`^[0-9.]+$`)
+	portRe     = regexp.MustCompile(`^[0-9]+$`)
 )
 
 type target struct {
@@ -109,8 +110,13 @@ func parse(raw string) (target, error) {
 
 	if port == "" {
 		port = defaultPort
-	} else if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
-		return t, fmt.Errorf("Invalid port: %s", port)
+	} else {
+		// Digits only: Atoi alone would also accept "+8291".
+		p, err := strconv.Atoi(port)
+		if err != nil || !portRe.MatchString(port) || p < 1 || p > 65535 {
+			return t, fmt.Errorf("Invalid port: %s", port)
+		}
+		port = strconv.Itoa(p) // 08291 -> 8291
 	}
 
 	if !validHost(host) {
@@ -165,8 +171,10 @@ func findWinBox() (string, error) {
 
 // fail shows an error dialog (there is no console in a -H=windowsgui build) and exits.
 func fail(msg string) {
-	title, _ := windows.UTF16PtrFromString("MikroTik URL Handler")
-	text, _ := windows.UTF16PtrFromString(msg)
-	windows.MessageBox(0, text, title, windows.MB_ICONERROR)
+	const mbIconError = 0x10
+	title, _ := syscall.UTF16PtrFromString("MikroTik URL Handler")
+	text, _ := syscall.UTF16PtrFromString(msg)
+	messageBox := syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW")
+	messageBox.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), mbIconError)
 	os.Exit(1)
 }

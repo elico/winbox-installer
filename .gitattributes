@@ -1,0 +1,6 @@
+# Keep LF in the working tree on every OS: build-go.sh and vars/current are
+# used by Linux tools and break with CRLF line endings.
+* text=auto eol=lf
+*.ps1 -text
+*.exe binary
+*.png binary

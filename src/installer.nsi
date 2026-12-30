@@ -3,6 +3,14 @@ Unicode True
 !include "x64.nsh"
 !include "WinMessages.nsh"
 !include "Sections.nsh"
+!include "LogicLib.nsh"
+!include "FileFunc.nsh"
+!include "path.nsh"
+
+; WinBox version being packaged (first line of vars/current)
+!searchparse /file "..\vars\current" "" WINBOX_VERSION
+
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MikroTikWinboxTools"
 
 Name "MikroTik URL Handler"
 
@@ -12,17 +20,15 @@ Name "MikroTik URL Handler"
 OutFile "${OutFile}"
 
 InstallDir "$PROGRAMFILES64\winbox"
-InstallDirRegKey HKLM "Software\MikroTik\WinboxTools" "InstallDir"
 
 RequestExecutionLevel admin
 
 ; -------------------------------------------------------------
 ; Setup Types (InstType)
 ; -------------------------------------------------------------
-; InstType 1 = Typical (Go engine default)
-; InstType 2 = Custom
+; Typical = Go engine. NSIS adds its own "Custom" entry, used when the
+; selection differs from Typical.
 InstType "Typical"
-InstType "Custom"
 
 ; UI Configuration
 !define MUI_ABORTWARNING
@@ -38,44 +44,30 @@ InstType "Custom"
 !insertmacro MUI_LANGUAGE "English"
 
 ; -------------------------------------------------------------
-; PATH Helper Macros
+; URL protocol registration (used for winbox:// and mt://)
 ; -------------------------------------------------------------
-!macro AddToPath Directory
-    ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path"
-    Push "$0"
-    Push "${Directory}"
-    Call StrContains
-    Pop $1
-    StrCmp $1 "true" +3 0
-        WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path" "$0;${Directory}"
-        SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+!define URL_COMMAND '"$INSTDIR\connect-to-mt-64.exe" "-url" "%1"'
+
+!macro RegisterProtocol Scheme
+    WriteRegStr HKLM "Software\Classes\${Scheme}" "" "URL:MikroTik Protocol"
+    WriteRegStr HKLM "Software\Classes\${Scheme}" "URL Protocol" ""
+    WriteRegStr HKLM "Software\Classes\${Scheme}\DefaultIcon" "" '"$INSTDIR\WinBox.exe",0'
+    WriteRegStr HKLM "Software\Classes\${Scheme}\shell\open\command" "" '${URL_COMMAND}'
 !macroend
 
-!macro RemoveFromPath Directory
-    ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path"
-    Push "$0"
-    Push "${Directory};"
-    Call un.StrReplace
-    Pop $0
-    Push "$0"
-    Push ";${Directory}"
-    Call un.StrReplace
-    Pop $0
-    Push "$0"
-    Push "${Directory}"
-    Call un.StrReplace
-    Pop $0
-    WriteRegExpandStr HKLM "SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "Path" "$0"
-    SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+; Only removes the scheme if it still points at this installation
+!macro UnregisterProtocol Scheme
+    ReadRegStr $0 HKLM "Software\Classes\${Scheme}\shell\open\command" ""
+    ${If} $0 == '${URL_COMMAND}'
+        DeleteRegKey HKLM "Software\Classes\${Scheme}"
+    ${EndIf}
 !macroend
 
 ; -------------------------------------------------------------
 ; 1. Core Section (Always Installed - Hidden with hyphen "-")
 ; -------------------------------------------------------------
 Section "-Core" SecCore
-    ${If} ${RunningX64}
-        SetRegView 64
-    ${EndIf}
+    SectionIn 1 RO
 
     SetShellVarContext all
     SetOutPath "$INSTDIR"
@@ -95,13 +87,13 @@ Section "-Core" SecCore
 
     WriteUninstaller "$INSTDIR\uninstall.exe"
 
-    ; Register winbox:// Protocol Handler in Registry
-    WriteRegStr HKLM "Software\Classes\winbox" "" "URL:MikroTik Protocol"
-    WriteRegStr HKLM "Software\Classes\winbox" "URL Protocol" ""
-    WriteRegStr HKLM "Software\Classes\winbox\shell\open\command" "" '"$INSTDIR\connect-to-mt-64.exe" "-url" "%1"'
+    ; Register winbox:// and mt:// protocol handlers
+    !insertmacro RegisterProtocol "winbox"
+    !insertmacro RegisterProtocol "mt"
 
     ; Add to System PATH
-    !insertmacro AddToPath "$INSTDIR"
+    Push "$INSTDIR"
+    Call AddToPath
 
     ; Start Menu Shortcuts
     CreateDirectory "$SMPROGRAMS\MikroTik"
@@ -109,13 +101,17 @@ Section "-Core" SecCore
     CreateShortcut "$SMPROGRAMS\MikroTik\Uninstall.lnk" "$INSTDIR\uninstall.exe"
 
     ; Add/Remove Programs
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MikroTikWinboxTools" "DisplayName" "MikroTik URL Handler & Winbox Tools"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MikroTikWinboxTools" "UninstallString" '"$INSTDIR\uninstall.exe"'
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MikroTikWinboxTools" "DisplayIcon" '"$INSTDIR\WinBox.exe",0'
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MikroTikWinboxTools" "InstallLocation" "$INSTDIR"
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MikroTikWinboxTools" "Publisher" "MikroTik Tools"
-    WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MikroTikWinboxTools" "NoModify" 1
-    WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MikroTikWinboxTools" "NoRepair" 1
+    WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "MikroTik URL Handler & Winbox Tools"
+    WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${WINBOX_VERSION}"
+    WriteRegStr HKLM "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+    WriteRegStr HKLM "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+    WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" '"$INSTDIR\WinBox.exe",0'
+    WriteRegStr HKLM "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKLM "${UNINST_KEY}" "Publisher" "MikroTik Tools"
+    WriteRegDWORD HKLM "${UNINST_KEY}" "NoModify" 1
+    WriteRegDWORD HKLM "${UNINST_KEY}" "NoRepair" 1
+    ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+    WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" $0
 SectionEnd
 
 ; -------------------------------------------------------------
@@ -123,27 +119,53 @@ SectionEnd
 ; -------------------------------------------------------------
 SectionGroup /e "Default URL Handler Engine" SecEngineGroup
 
-    ; SectionIn 1 2 -> Enabled in both Typical (1) and Custom (2)
     Section "Go Engine (Default)" SecEngineGo
-        SectionIn 1 2
+        SectionIn 1
         SetOutPath "$INSTDIR"
-        CopyFiles /SILENT "$INSTDIR\connect-to-mt-64-go.exe" "$INSTDIR\connect-to-mt-64.exe"
+        File "/oname=connect-to-mt-64.exe" "connect-to-mt-64-go.exe"
         WriteRegStr HKLM "Software\MikroTik\WinboxTools" "ActiveEngine" "Go"
     SectionEnd
 
-    ; SectionIn 2 -> Only available under Custom (2)
+    ; No SectionIn: not part of Typical, picked by hand
     Section "C Engine (Lightweight)" SecEngineC
-        SectionIn 2
         SetOutPath "$INSTDIR"
-        CopyFiles /SILENT "$INSTDIR\connect-to-mt-64-c.exe" "$INSTDIR\connect-to-mt-64.exe"
+        File "/oname=connect-to-mt-64.exe" "connect-to-mt-64-c.exe"
         WriteRegStr HKLM "Software\MikroTik\WinboxTools" "ActiveEngine" "C"
     SectionEnd
 
 SectionGroupEnd
 
-; Enforce radio button exclusivity between Go and C engines in Custom mode
+; Section index of the selected engine, kept for the radio buttons below
+Var SelectedEngine
+
+Function .onInit
+    ${IfNot} ${RunningX64}
+        MessageBox MB_ICONSTOP "This package requires 64-bit Windows." /SD IDOK
+        Abort
+    ${EndIf}
+    SetRegView 64
+
+    ; Upgrade: reuse the previous folder, unless /D= was given
+    ${If} $INSTDIR == "$PROGRAMFILES64\winbox"
+        ReadRegStr $0 HKLM "${UNINST_KEY}" "InstallLocation"
+        ${If} $0 != ""
+            StrCpy $INSTDIR $0
+        ${EndIf}
+    ${EndIf}
+
+    ; Upgrade: keep the previously chosen engine
+    StrCpy $SelectedEngine ${SecEngineGo}
+    ReadRegStr $0 HKLM "Software\MikroTik\WinboxTools" "ActiveEngine"
+    ${If} $0 == "C"
+        !insertmacro UnselectSection ${SecEngineGo}
+        !insertmacro SelectSection ${SecEngineC}
+        StrCpy $SelectedEngine ${SecEngineC}
+    ${EndIf}
+FunctionEnd
+
+; Exactly one engine can be selected
 Function .onSelChange
-    !insertmacro StartRadioButtons $1
+    !insertmacro StartRadioButtons $SelectedEngine
         !insertmacro RadioButton ${SecEngineGo}
         !insertmacro RadioButton ${SecEngineC}
     !insertmacro EndRadioButtons
@@ -172,11 +194,13 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\MikroTik\Uninstall.lnk"
     RMDir "$SMPROGRAMS\MikroTik"
 
-    DeleteRegKey HKLM "Software\Classes\winbox"
-    DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\MikroTikWinboxTools"
+    !insertmacro UnregisterProtocol "winbox"
+    !insertmacro UnregisterProtocol "mt"
+    DeleteRegKey HKLM "${UNINST_KEY}"
     DeleteRegKey HKLM "Software\MikroTik\WinboxTools"
 
-    !insertmacro RemoveFromPath "$INSTDIR"
+    Push "$INSTDIR"
+    Call un.RemoveFromPath
 
     ; Delete active executable and both stored variants
     Delete "$INSTDIR\connect-to-mt-64.exe"
@@ -191,64 +215,3 @@ Section "Uninstall"
     RMDir "$INSTDIR\assets"
     RMDir "$INSTDIR"
 SectionEnd
-
-; -------------------------------------------------------------
-; Helper Functions
-; -------------------------------------------------------------
-Function StrContains
-    Exch $1 ; needle
-    Exch
-    Exch $0 ; haystack
-    Push $2
-    Push $3
-    Push $4
-    StrCpy $2 -1
-    StrLen $3 $1
-    loop:
-        IntOp $2 $2 + 1
-        StrCpy $4 $0 $3 $2
-        StrCmp $4 "" notfound
-        StrCmp $4 $1 found loop
-    found:
-        StrCpy $1 "true"
-        Goto done
-    notfound:
-        StrCpy $1 "false"
-    done:
-        Pop $4
-        Pop $3
-        Pop $2
-        Pop $0
-        Exch $1
-FunctionEnd
-
-Function un.StrReplace
-    Exch $R0 ; needle
-    Exch
-    Exch $R1 ; haystack
-    Push $R2
-    Push $R3
-    Push $R4
-    Push $R5
-    StrLen $R2 $R0
-    StrCpy $R3 ""
-    loop:
-        StrCpy $R4 $R1 $R2
-        StrCmp $R4 $R0 found
-        StrCmp $R1 "" done
-        StrCpy $R4 $R1 1
-        StrCpy $R3 "$R3$R4"
-        StrCpy $R1 $R1 "" 1
-        Goto loop
-    found:
-        StrCpy $R1 $R1 "" $R2
-        Goto loop
-    done:
-        StrCpy $R1 $R3
-        Pop $R5
-        Pop $R4
-        Pop $R3
-        Pop $R2
-        Pop $R0
-        Exch $R1
-FunctionEnd
