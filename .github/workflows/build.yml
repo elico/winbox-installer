@@ -1,0 +1,83 @@
+name: build
+
+# Every push / pull request: build the installer and test it on Windows.
+# Pushing a tag like v4.4.1: also publish it as a GitHub release.
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make installer
+      - name: Checksum
+        run: cd dist && sha256sum winbox-tools-setup.exe > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: |
+            dist/winbox-tools-setup.exe
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  test:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+      - name: Install and uninstall with a long system PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $envKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+          $dir = "$env:ProgramFiles\winbox"
+          function Get-RawPath {
+            $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($envKey)
+            try { $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames') } finally { $k.Close() }
+          }
+          function Assert($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; "ok: $what" }
+
+          # Longer than the 1024 characters an NSIS string can hold, plus a look-alike entry
+          $before = (Get-RawPath).TrimEnd(';') + ';' + ((1..40 | ForEach-Object { "C:\Vendor Number $_\bin" }) -join ';') + ";$dir-old"
+          $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($envKey, $true)
+          $k.SetValue('Path', $before, 'ExpandString'); $k.Close()
+
+          $p = Start-Process .\winbox-tools-setup.exe '/S' -Wait -PassThru
+          Assert ($p.ExitCode -eq 0) 'installer exit code'
+          Assert ((Get-RawPath) -ceq "$before;$dir") 'PATH has our folder added and nothing else changed'
+          foreach ($f in 'WinBox.exe', 'connect-to-mt-64.exe') { Assert (Test-Path "$dir\$f") "$f installed" }
+          foreach ($s in 'winbox', 'mt') {
+            $cmd = (Get-Item "HKLM:\Software\Classes\$s\shell\open\command").GetValue('')
+            Assert ($cmd -eq "`"$dir\connect-to-mt-64.exe`" `"-url`" `"%1`"") "${s}:// registered"
+          }
+
+          # _?= keeps the uninstaller in place, so -Wait really waits for it
+          Start-Process "$dir\uninstall.exe" "/S _?=$dir" -Wait
+          Assert ((Get-RawPath) -ceq $before) 'PATH restored after uninstall'
+          Assert (-not (Test-Path 'HKLM:\Software\Classes\winbox')) 'winbox:// unregistered'
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes winbox-tools-setup.exe SHA256SUMS
